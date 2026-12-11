@@ -1,6 +1,6 @@
 # llm-tools-bootstrap
 
-One-time bootstrap for the Terraform remote-state backend used by the LLM tools workload (`rg-llm-tools` resource group, OpenAI, AI Search, Storage, etc.).
+One-time bootstrap for the LLM tools Terraform remote-state backend and the Visual Studio Professional subscription's OIDC role assignments.
 
 ## What it does
 
@@ -42,9 +42,34 @@ terraform {
 
 No secrets are stored anywhere. Auth flows through `az login` (Entra ID).
 
+## Visual Studio Professional subscription OIDC bootstrap
+
+[`bootstrap-vspro-oidc.ps1`](bootstrap-vspro-oidc.ps1) solves a separate chicken-and-egg problem: `mcp-infra` already signs in through GitHub OIDC, but it needs Azure RBAC before `llm-tools-infra`'s `.github/workflows/terraform-cd.yml` can manage resources in the `$50/month` Visual Studio Professional with MSDN subscription (`6d456794-4f48-4561-853f-b9aa55f599dc`). Terraform state stays in `tfstatebbuf01`; this script does not change the backend or its existing access grants.
+
+The script checks the subscription's tenant and targets the existing `mcp-infra` service principal by **object ID** (`4f8a0412-240b-4410-97a8-99fe0cd292ee`), not by its client ID (`33ad517a-aeda-44d3-b9ea-1b6c7f85c29e`). It ensures two direct subscription-scope assignments:
+
+- **Contributor** to manage Azure resources.
+- **Role Based Access Control Administrator**, with an Azure ABAC 2.0 condition that allows assignment writes and deletes only for **Cognitive Services User**, **Cognitive Services OpenAI User**, and **Cognitive Services Speech User**. Checking both actions allows Terraform to replace or destroy those assignments without granting general RBAC administration.
+
+With an existing Azure CLI session that can list role assignments on the target subscription, preview the changes:
+
+```powershell
+.\bootstrap-vspro-oidc.ps1 -DryRun
+```
+
+The preview reports which assignments would be created or are already present and emits a JSON summary with `"dry_run": true`. The script never changes the Azure CLI default subscription. If a direct assignment exists with a different condition (including an unconstrained administrator grant), the script reports the conflict and makes no changes.
+
+After review and merge, the normal invocation in the approved `terraform-cd.yml` deployment path is:
+
+```powershell
+.\bootstrap-vspro-oidc.ps1
+```
+
+That invocation needs an already-authorized bootstrap identity with permission to create both assignments at subscription scope; `mcp-infra` cannot grant itself that initial access. Matching assignments are left untouched, so it is safe to rerun after a partial failure. Allow RBAC to propagate before running the Terraform plan and protected `personal-apply` job. This bootstrap does not change the OIDC federation or workflow settings.
+
 ## Outputs
 
-The script emits a JSON block at the end with the values needed for the backend block:
+`bootstrap.ps1` emits a JSON block at the end with the values needed for the backend block:
 
 ```json
 {
